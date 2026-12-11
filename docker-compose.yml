@@ -1,16 +1,6 @@
-# ==============================================================================
-# Docker Compose — Ascend 910A 一键部署 Qwen3.8-27B
-# ==============================================================================
-# 前置条件：
-#   1. scripts/build.sh 已构建镜像（含拉取定制基础镜像）
-#   2. 宿主机已安装 Ascend driver + firmware（/usr/local/Ascend）
-#   3. 模型权重已下载到宿主机某目录
-#
-# 用法：
-#   cp config/serve.env.example config/serve.env   # 按需修改
-#   docker compose up -d
-#   docker compose logs -f
-# ==============================================================================
+# 910A 部署 Qwen3.8 的 compose 配置。
+# 前提：镜像已构建（scripts/build.sh）、宿主机装了 driver/firmware、权重已下载。
+# 用法：cp config/serve.env.example config/serve.env 然后 docker compose up -d
 
 services:
   vllm-910a:

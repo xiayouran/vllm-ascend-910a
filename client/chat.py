@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-# ==============================================================================
-# Qwen3.8-27B (910A) 客户端示例
-# 覆盖：普通对话 / 关闭思考 / Function Call / 多模态 / 流式输出
-# 仅用标准库，无第三方依赖。
-# ==============================================================================
+# 客户端示例：对话、关思考、Function Call、多模态、流式。只用标准库。
 import json
 import sys
 import urllib.request
@@ -136,7 +132,7 @@ def main():
             models = json.loads(resp.read().decode())
             print("服务可用，模型:", [m["id"] for m in models.get("data", [])])
     except Exception as e:
-        print(f"❌ 服务不可用（{BASE_URL}）: {e}")
+        print(f"服务不可用（{BASE_URL}）: {e}")
         print("请先执行: docker compose up -d")
         sys.exit(1)
 

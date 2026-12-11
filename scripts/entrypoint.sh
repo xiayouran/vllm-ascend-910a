@@ -1,9 +1,6 @@
 #!/bin/bash
-# ==============================================================================
-# 容器入口脚本（env-driven）
-# 所有参数通过环境变量覆盖，适配其他模型时无需改脚本或重新构建镜像。
+# 容器入口。参数都从环境变量读，换模型不用改脚本也不用重新构建镜像。
 # 用法见 config/serve.env.example 和 docker-compose.yml
-# ==============================================================================
 set -e
 
 # 加载 CANN 环境（镜像内自带）
@@ -27,20 +24,10 @@ NUM_SPECULATIVE_TOKENS="${NUM_SPECULATIVE_TOKENS:-3}"
 ENABLE_TOOL_CALL="${ENABLE_TOOL_CALL:-1}"
 TOOL_CALL_PARSER="${TOOL_CALL_PARSER:-qwen3_xml}"
 
-echo "======================================================================"
-echo " vllm-ascend-910a 启动配置"
-echo "----------------------------------------------------------------------"
-echo "  MODEL_PATH            = ${MODEL_PATH}"
-echo "  SERVED_MODEL_NAME     = ${SERVED_MODEL_NAME}"
-echo "  TENSOR_PARALLEL_SIZE  = ${TENSOR_PARALLEL_SIZE}"
-echo "  DTYPE                 = ${DTYPE}"
-echo "  MAX_MODEL_LEN         = ${MAX_MODEL_LEN}"
-echo "  MAX_NUM_SEQS          = ${MAX_NUM_SEQS}"
-echo "  GPU_MEMORY_UTIL       = ${GPU_MEMORY_UTILIZATION}"
-echo "  ENABLE_MTP            = ${ENABLE_MTP} (${MTP_METHOD}, n=${NUM_SPECULATIVE_TOKENS})"
-echo "  ENABLE_TOOL_CALL      = ${ENABLE_TOOL_CALL} (parser=${TOOL_CALL_PARSER})"
-echo "  SOC_VERSION           = ${SOC_VERSION:-<unset>}"
-echo "======================================================================"
+echo "启动配置：model=${MODEL_PATH} name=${SERVED_MODEL_NAME} tp=${TENSOR_PARALLEL_SIZE}"
+echo "  dtype=${DTYPE} max_len=${MAX_MODEL_LEN} max_seqs=${MAX_NUM_SEQS} gpu_mem=${GPU_MEMORY_UTILIZATION}"
+echo "  MTP=${ENABLE_MTP} (${MTP_METHOD}, n=${NUM_SPECULATIVE_TOKENS}) tool_call=${ENABLE_TOOL_CALL} (${TOOL_CALL_PARSER})"
+echo "  SOC_VERSION=${SOC_VERSION:-<unset>}"
 
 # 用数组构建命令，避免 JSON 引号被 shell 破坏
 CMD=(
@@ -58,19 +45,17 @@ CMD=(
     --no-enable-prefix-caching
 )
 
-# MTP 投机解码：910A 上必须开启，否则 GDN 状态污染导致隔次乱码（见 docs/04）
+# 910A + Qwen3.5 不开 MTP 会隔次乱码，见 docs/04
 if [ "${ENABLE_MTP}" = "1" ]; then
     SPEC_CFG="{\"method\":\"${MTP_METHOD}\",\"num_speculative_tokens\":${NUM_SPECULATIVE_TOKENS}}"
     CMD+=(--speculative-config "${SPEC_CFG}")
-    echo "[entrypoint] MTP 投机解码已启用: ${SPEC_CFG}"
 else
-    echo "[entrypoint] ⚠️  MTP 已关闭 — 910A + Qwen3.5 架构可能出现隔次乱码，除非你清楚在做什么"
+    echo "[warn] MTP 已关闭，910A + Qwen3.5 可能隔次乱码"
 fi
 
-# Function Call：qwen3_xml 是 Qwen3 特有格式（不是 hermes，见 docs/05）
+# Qwen3 的 tool call 是 XML 格式，parser 用 qwen3_xml，见 docs/05
 if [ "${ENABLE_TOOL_CALL}" = "1" ]; then
     CMD+=(--enable-auto-tool-choice --tool-call-parser "${TOOL_CALL_PARSER}")
-    echo "[entrypoint] Function Call 已启用: parser=${TOOL_CALL_PARSER}"
 fi
 
 # 追加用户自定义参数（空格分隔，如 "--kv-cache-memory-bytes 6442450944"）
@@ -81,7 +66,6 @@ if [ -n "${EXTRA_ARGS:-}" ]; then
     echo "[entrypoint] 附加参数: ${EXTRA_ARGS}"
 fi
 
-echo "[entrypoint] 执行命令: ${CMD[*]}"
-echo "======================================================================"
+echo "执行命令: ${CMD[*]}"
 
 exec "${CMD[@]}"
