@@ -22,19 +22,32 @@ vllm serve /data/model \
 
 ```
 .
-├── README.md                       # 本文：总览 + 快速开始
+├── Dockerfile                      # 主镜像：继承定制镜像，固化 910A 环境变量
+├── docker-compose.yml              # 一键部署：8 卡透传 + 模型卷 + 健康检查
+├── Makefile                        # 常用命令封装（build/up/logs/health...）
+├── .dockerignore
+├── config/
+│   └── serve.env.example           # 服务参数配置样例（适配其他模型改这里）
+├── client/
+│   └── chat.py                     # 完整客户端：对话/关思考/FC/多模态/流式
 ├── docs/
 │   ├── 01-hardware-identification.md   # 芯片识别陷阱：显示 910B 实际 910A
 │   ├── 02-image-selection.md           # 路线抉择：为什么官方 v0.34 不行
 │   ├── 03-deployment-guide.md          # 完整部署步骤（可复用）
 │   ├── 04-gdn-debug-journey.md         # 乱码攻坚：从 logprobs 到 MTP 投机解码
 │   ├── 05-capabilities.md              # 思考开关 / Function Call / 多模态 实测
-│   └── 06-benchmark.md                 # 性能基准数据
+│   ├── 06-benchmark.md                 # 性能基准数据
+│   ├── 07-docker-deployment.md         # Docker 化部署完整代码说明
+│   └── ACKNOWLEDGEMENTS.md             # 致谢
 └── scripts/
-    ├── serve_spec.sh               # 容器内最终启动脚本
+    ├── build.sh                    # 构建镜像（自动下载+load 定制基础镜像）
+    ├── entrypoint.sh               # 容器入口：env-driven 启动 vllm
+    ├── healthcheck.sh              # 容器健康检查
+    ├── serve_spec.sh               # 容器内最终启动脚本（等价配置的静态版）
     ├── restart_qwen38.sh           # 宿主机重启脚本（含彻底清理进程）
     ├── enable_function_call.sh     # 为已有服务增量开启 Function Call
-    └── verify_capabilities.py      # 能力验证脚本（思考/FC/多模态）
+    ├── verify_capabilities.py      # 能力验证脚本
+    └── bench_speed.py              # 性能基准脚本
 ```
 
 ## 硬件与软件栈
@@ -49,25 +62,46 @@ vllm serve /data/model \
 | 模型 | Qwen3.8-27B-Uncensored，52GB，18 分片，`Qwen3_5ForConditionalGeneration` |
 | 权重精度 | 原始 BF16，启动时由 vLLM 自动 cast 为 FP16（910A 无原生 BF16 计算） |
 
-## 快速开始
+## 🚀 快速开始（Docker 一键部署）
 
-1. **获取定制镜像**（藏在 ModelScope 仓库的 `.env/` 目录里，需递归查看）：
-   ```python
-   from modelscope import snapshot_download
-   snapshot_download(
-       "seeshem/Qwen3.6-35B-A3B-w8a8-vllm-ascend910a",
-       allow_patterns=[".env/*"],
-       cache_dir="/data1/liyanpeng/ms_cache",
-       max_workers=4,
-   )
-   # 下载后 docker load -i .env/vllm-ascend-v0.30.rc2-910-qwen36-35b.tar.gz
-   ```
+```bash
+# 1. 配置（模型路径等，按需修改）
+cp config/serve.env.example config/serve.env
 
-2. **启动容器**：8 卡全挂载 + driver/firmware 挂载，模型挂到 `/data/model`，`SOC_VERSION=ascend910a`。
+# 2. 构建镜像（首次会自动从 ModelScope 下载 34GB 定制基础镜像）
+make build
+#    若基础镜像已 docker load 过，用 make build-fast 跳过下载
 
-3. **启动服务**：用 `scripts/serve_spec.sh`（见下）。
+# 3. 启动服务
+make up
 
-4. **验证**：`curl http://localhost:8000/v1/models` 应返回 `qwen3.8`。
+# 4. 验证
+make health          # 应返回 HTTP 200
+python3 client/chat.py basic        # 跑一个对话示例
+python3 client/chat.py no_think fc stream   # 其他能力示例
+```
+
+**完整代码**：`Dockerfile`（镜像定义）+ `docker-compose.yml`（8 卡透传/模型卷/健康检查）+ `scripts/entrypoint.sh`（env-driven 启动），所有参数可在 `config/serve.env` 覆盖，适配其他模型无需改代码。详见 `docs/03-deployment-guide.md`。
+
+<details>
+<summary>手动部署（不用 Docker Compose）</summary>
+
+定制镜像藏在 ModelScope 仓库的 `.env/` 目录里，需递归查看：
+
+```python
+from modelscope import snapshot_download
+snapshot_download(
+    "seeshem/Qwen3.6-35B-A3B-w8a8-vllm-ascend910a",
+    allow_patterns=[".env/*"],
+    cache_dir="/data1/liyanpeng/ms_cache",
+    max_workers=4,
+)
+# 下载后 docker load -i .env/vllm-ascend-v0.30.rc2-910-qwen36-35b.tar.gz
+```
+
+然后参考 `scripts/serve_spec.sh` 手动启动容器（8 卡全挂载 + driver/firmware + `SOC_VERSION=ascend910a`）。
+
+</details>
 
 ## ⚠️ 三个必踩的坑
 

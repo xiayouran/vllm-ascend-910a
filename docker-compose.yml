@@ -1,0 +1,74 @@
+# ==============================================================================
+# Docker Compose — Ascend 910A 一键部署 Qwen3.8-27B
+# ==============================================================================
+# 前置条件：
+#   1. scripts/build.sh 已构建镜像（含拉取定制基础镜像）
+#   2. 宿主机已安装 Ascend driver + firmware（/usr/local/Ascend）
+#   3. 模型权重已下载到宿主机某目录
+#
+# 用法：
+#   cp config/serve.env.example config/serve.env   # 按需修改
+#   docker compose up -d
+#   docker compose logs -f
+# ==============================================================================
+
+services:
+  vllm-910a:
+    build:
+      context: .
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-quay.io/ascend/vllm-ascend:v0.30.0rc2-910-qwen36-35b}
+    image: vllm-ascend-910a:qwen38
+    container_name: qwen38-910a
+    restart: unless-stopped
+
+    # 用 host 网络，API 直接暴露在宿主机 8000 端口
+    network_mode: host
+
+    # 共享内存：多卡 TP 通信需要
+    shm_size: "64gb"
+
+    # ---- NPU 设备透传（8 卡全挂）----
+    devices:
+      - /dev/davinci0:/dev/davinci0
+      - /dev/davinci1:/dev/davinci1
+      - /dev/davinci2:/dev/davinci2
+      - /dev/davinci3:/dev/davinci3
+      - /dev/davinci4:/dev/davinci4
+      - /dev/davinci5:/dev/davinci5
+      - /dev/davinci6:/dev/davinci6
+      - /dev/davinci7:/dev/davinci7
+      - /dev/davinci_manager:/dev/davinci_manager
+      - /dev/devmm_svm:/dev/devmm_svm
+      - /dev/hisi_hdc:/dev/hisi_hdc
+
+    volumes:
+      # 驱动与固件只读挂载
+      - /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+      - /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro
+      # 模型权重（宿主机路径可通过 .env 的 MODEL_HOST_PATH 覆盖）
+      - ${MODEL_HOST_PATH:-/mnt/storage/liyanpeng/huggingface/orcarouter/Qwen3.8-27B-Uncensored}:/data/model:ro
+
+    # ---- 服务参数（全部可通过 config/serve.env 覆盖）----
+    env_file:
+      - path: config/serve.env
+        required: false
+    environment:
+      SOC_VERSION: ascend910a
+      HCCL_BUFFSIZE: "512"
+      PYTORCH_NPU_ALLOC_CONF: expandable_segments:True
+      VLLM_USE_MODELSCOPE: "False"
+      TORCH_DEVICE_BACKEND_AUTOLOAD: "1"
+      VLLM_ASCEND_LEGACY_910_OP_SRC: /vllm-workspace/legacy_910_plugins/legacy_910_ops
+      VLLM_ASCEND_LEGACY_910_GDN_BATCH_FAST: "0"
+
+    # 910A 加载 52GB 权重较慢，给足启动窗口
+    healthcheck:
+      test: ["CMD", "/data/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+
+    # 优雅停机：vLLM 需要时间释放 NPU 显存
+    stop_grace_period: 60s

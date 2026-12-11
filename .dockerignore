@@ -1,0 +1,7 @@
+.git
+.gitignore
+docs/*.png
+__pycache__
+*.pyc
+*.log
+.DS_Store
