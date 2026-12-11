@@ -46,7 +46,7 @@
 seeshem 那篇文章的 AisBench 截图是大约 30 tok/s，我们测出来 2.2 tok/s，差了十几倍。可能的原因：
 
 1. 精度不同。他用的 W8A8（INT8 计算），我们是 FP16。910A 的 INT8 算力比 FP16 高很多。
-2. enforce-eager。一代 910 用不了 graph/ATB，每步都走 eager。
+2. enforce-eager。一代 910 的 npugraph_ex 不支持，实测 ACL Graph 也会静默回退到 eager 并引入状态污染，每步只能走 eager（见 08）。
 3. 投机解码在这里主要是修状态 bug（见 04），加速有限。
 4. 模型不一样。他是 35B-A3B 的 MoE，激活参数少；我们是 27B Dense，全参数激活。
 

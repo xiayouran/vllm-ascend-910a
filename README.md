@@ -32,6 +32,7 @@ vllm serve /data/model \
 │   ├── 05-capabilities.md              # 思考开关、function call、多模态
 │   ├── 06-benchmark.md                 # 实测速度
 │   ├── 07-docker-deployment.md         # Docker 代码说明
+│   ├── 08-speed-optimization.md        # 显存真相、加速手段实测与调研
 │   └── ACKNOWLEDGEMENTS.md             # 致谢
 └── scripts/
     ├── build.sh                # 构建镜像
