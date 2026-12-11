@@ -66,7 +66,7 @@ export VLLM_ASCEND_LEGACY_910_MIXED_POST_LOAD_HBM_LIMIT_GIB=14.0
 
 按可能收益排序：
 
-1. **W8A8 量化**。910A 的 INT8 算力远高于 FP16，社区文章的 30 tok/s 就是量化权重跑出来的。代价是需要用 msmodelslim 量化，且 GDN 的 int8 路径要重新验证（有 bug 风险）。这是唯一可能带来数量级提升的方向。
+1. **W8A8 量化——已试，收益有限**。llm-compressor 导出的 W8A8 int8 权重跑通了，同条件实测 3.3 tok/s，对比 BF16 的 2.2 tok/s 只有约 1.5 倍，不是社区文章那个数量级。原因是 910A 的 native int8 Cube 只支持固定形状表（k ∈ {1024, 2048, 4096}），这个模型的 5120/17408 维度大多落到表外，加载时被反量化回 FP16，常驻 HBM 的权重和 BF16 一样是每卡 6.94 GiB。详见 docs/09。社区那个 30 tok/s 是 A2/A3 上 graph + int8 OM 全命中的结果，不能直接套到一代 910。
 2. **KV cache int8**：`--kv-cache-dtype int8`。这个定制镜像打了 `patch_kv_cache_dtype.py`，明确支持 int8/mxfp8。能把 KV cache 容量翻倍（并发能力翻倍），prefill 精度影响小。但注意 910A 单进程 14.5 GiB 硬限仍在，收益受限于 KV cache 从 7 GiB 翻倍到 14 GiB 的空间。
 3. **降低 max_model_len**：如果业务用不到 32K，设成 8192 能省 KV cache 开销，但对 decode 速度帮助不大。
 4. **--block-size 128**：长文本场景下吞吐更高，当前默认可能不是最优。

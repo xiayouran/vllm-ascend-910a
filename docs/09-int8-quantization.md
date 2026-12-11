@@ -157,12 +157,32 @@ Loading safetensors checkpoint shards ...
 
 在同一台 910A、同一组参数（8 卡、MTP 3 token、max-model-len 32768、eager）下对比：
 
-| 权重 | 权重文件 | 单请求生成速度 |
+| 权重 | 权重文件 | 单请求生成速度（同 prompt / 温度 0） |
 |---|---|---|
 | BF16 | 52 GB | 约 2.1–2.3 tok/s |
-| W8A8 int8 | 30 GB | 约 4.0–4.6 tok/s |
+| W8A8 int8 | 30 GB | 约 3.3 tok/s |
 
-接近翻倍，说明大部分线性层确实走了 int8 Cube，没有大面积回退到 FP16。HBM 占用和 BF16 差不多（每卡约 14.5G/32G），省下来的是权重体积和算力开销，不是显存。
+约 1.5 倍，不是几倍。早先另一次用不同 prompt、温度 0.7 测到 4.0–4.6 tok/s，那组数字和 BF16 不是同一条件，不能拿来对比。要用同一脚本、同一 prompt、temperature=0 重测才有意义。
+
+**加速幅度有限的原因**，按影响排序：
+
+1. **int8 Cube 基本没用上**。910A 的 native int8 linear 走固定形状表，`supports_shape(k, n)` 要求 `k ∈ {1024, 2048, 4096}` 且 `n % 64 == 0`。这个模型的隐藏维度是 5120，MLP 中间维度 17408，切分后的形状大多落在表外，加载时反量化回 FP16 resident。可以进容器跑探针确认：
+
+   ```python
+   from vllm_ascend._910_legacy import quantization as q
+   q._NativeLinearRunner.supports_shape(5120, 2176)   # False
+   q._NativeLinearRunner.supports_shape(1024, 640)    # True
+   ```
+
+   每卡权重占用 6.94 GiB，和 BF16 完全一样——这是反量化回 FP16 的直接证据。int8 缩小的只是磁盘上的 checkpoint，不是 HBM 里的驻留权重。
+
+2. **强制 eager**。平台日志写着 `forcing eager native-Torch execution (no graph, ATB, AscendC or Triton)`，decode 阶段拿不到图模式和算子融合的收益。社区在 A2/A3 上报的几倍加速，很大一部分来自 graph + MTP，这条在 910A 上没有。
+
+3. **TP8 通信和单请求**。每层 all-reduce，batch=1 时通信占比很高；运行时 KV cache 用量只有 1.5%，算力基本是空转。并发提高能摊薄一部分，但受 14.5 GiB 单进程 HBM 硬限，提升有限。
+
+4. **22% 权重没量化**。视觉塔、GDN 门控、lm_head、MTP 保持 BF16，这部分吃不到任何量化收益。
+
+结论：在这块芯片上，int8 权重带来的主要是 checkpoint 体积和加载时间的下降，推理速度只有小幅提升。要接近社区宣称的 W8A8 收益，得等 int8 Cube 支持 5120/17408 这类形状，或者换 A2/A3。
 
 能力验证和 BF16 一致：普通问答、思考分离（`reasoning` 字段）、Function Call（`qwen3_xml`，`finish_reason=tool_calls`）、多模态图片输入都正常。MTP 仍然必须开着，关掉照样会隔次乱码，这条对 int8 权重一样成立。
 
