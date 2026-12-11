@@ -33,6 +33,7 @@ vllm serve /data/model \
 │   ├── 06-benchmark.md                 # 实测速度
 │   ├── 07-docker-deployment.md         # Docker 代码说明
 │   ├── 08-speed-optimization.md        # 显存真相、加速手段实测与调研
+│   ├── 09-int8-quantization.md          # W8A8 int8 权重适配
 │   └── ACKNOWLEDGEMENTS.md             # 致谢
 └── scripts/
     ├── build.sh                # 构建镜像
@@ -41,8 +42,19 @@ vllm serve /data/model \
     ├── serve_spec.sh           # 静态启动脚本
     ├── restart_qwen38.sh       # 重启（会清理旧进程）
     ├── enable_function_call.sh # 给已有服务加 function call
+    ├── prepare_int8.py         # 把 llm-compressor int8 权重整理成 910A 可读
+    ├── patch_910_quant_scale.py # 修补 910A 量化的 scale 形状
     ├── verify_capabilities.py  # 能力验证
     └── bench_speed.py          # 测速
+```
+
+## INT8 权重
+
+除原始 BF16 外，这套流程也跑通了 llm-compressor 导出的 W8A8 int8 权重（30GB，走 910A 的 int8 Cube）。和 BF16 不能同时跑，一张卡只认一个 vLLM 进程。切换方法见 docs/09，两个脚本负责格式转换和代码补丁。
+
+```bash
+python3 scripts/prepare_int8.py /path/to/Qwen3.8-27B-Uncensored-INT8
+# 容器挂载换成 INT8 目录，启动时加 --quantization ascend
 ```
 
 ## 环境

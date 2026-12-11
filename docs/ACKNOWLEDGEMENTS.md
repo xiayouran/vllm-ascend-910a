@@ -10,6 +10,7 @@
   - 定制镜像：https://www.modelscope.cn/models/seeshem/Qwen3.6-35B-A3B-w8a8-vllm-ascend910a
 - shirwy，社区 910A fork 的作者，v0.9.1rc1 + CANN 8.1 那套适配有参考价值。
   - https://github.com/shirwy/vllm-ascend-910a
+- INT8 适配里 patch 的那份 `_910_legacy/quantization.py`，W8A8 linear 的 int8 Cube OM 实现本身也是 seeshem 镜像里带的。`scripts/patch_910_quant_scale.py` 只改了一处 scale 形状，让 llm-compressor 的 checkpoint 能被这套实现读进去，底层算子的活还是社区代码做的。
 
 上游项目：vllm-project/vllm、vllm-project/vllm-ascend、Ascend/CANN、阿里的 Qwen 团队、ModelScope。
 

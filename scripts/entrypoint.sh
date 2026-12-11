@@ -25,11 +25,13 @@ ENABLE_TOOL_CALL="${ENABLE_TOOL_CALL:-1}"
 TOOL_CALL_PARSER="${TOOL_CALL_PARSER:-qwen3_xml}"
 ENABLE_REASONING="${ENABLE_REASONING:-1}"
 REASONING_PARSER="${REASONING_PARSER:-qwen3}"
+# 量化方法。BF16 权重留空；910A 的 int8 权重填 ascend，见 docs/09
+QUANTIZATION="${QUANTIZATION:-}"
 
 echo "启动配置：model=${MODEL_PATH} name=${SERVED_MODEL_NAME} tp=${TENSOR_PARALLEL_SIZE}"
 echo "  dtype=${DTYPE} max_len=${MAX_MODEL_LEN} max_seqs=${MAX_NUM_SEQS} gpu_mem=${GPU_MEMORY_UTILIZATION}"
 echo "  MTP=${ENABLE_MTP} (${MTP_METHOD}, n=${NUM_SPECULATIVE_TOKENS}) tool_call=${ENABLE_TOOL_CALL} (${TOOL_CALL_PARSER}) reasoning=${ENABLE_REASONING} (${REASONING_PARSER})"
-echo "  SOC_VERSION=${SOC_VERSION:-<unset>}"
+echo "  quantization=${QUANTIZATION:-<none>} SOC_VERSION=${SOC_VERSION:-<unset>}"
 
 # 用数组构建命令，避免 JSON 引号被 shell 破坏
 CMD=(
@@ -46,6 +48,11 @@ CMD=(
     --enforce-eager
     --no-enable-prefix-caching
 )
+
+# 910A 的 int8 权重必须显式指定 ascend，见 docs/09
+if [ -n "${QUANTIZATION}" ]; then
+    CMD+=(--quantization "${QUANTIZATION}")
+fi
 
 # 910A + Qwen3.5 不开 MTP 会隔次乱码，见 docs/04
 if [ "${ENABLE_MTP}" = "1" ]; then
