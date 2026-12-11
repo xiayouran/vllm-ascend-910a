@@ -5,7 +5,7 @@
 ## 几个设计取舍
 
 - 调试出来的环境变量都写死在镜像里了，构建完就能用。
-- 模型路径、卡数、投机解码、Function Call 都走环境变量，换模型不用改代码。
+- 模型路径、卡数、投机解码、Function Call、思考分离都走环境变量，换模型不用改代码。
 - 34GB 的定制镜像单独 load，Dockerfile 只 `FROM`，不重复下载，构建很快。
 
 ## 各文件干什么
@@ -55,7 +55,9 @@ ENV MODEL_PATH=/data/model \
     MTP_METHOD=qwen3_5_mtp \
     NUM_SPECULATIVE_TOKENS=3 \
     ENABLE_TOOL_CALL=1 \
-    TOOL_CALL_PARSER=qwen3_xml
+    TOOL_CALL_PARSER=qwen3_xml \
+    ENABLE_REASONING=1 \
+    REASONING_PARSER=qwen3
 ```
 
 ## 入口脚本
@@ -77,6 +79,9 @@ fi
 if [ "${ENABLE_TOOL_CALL}" = "1" ]; then
     CMD+=(--enable-auto-tool-choice --tool-call-parser "${TOOL_CALL_PARSER}")
 fi
+if [ "${ENABLE_REASONING}" = "1" ]; then
+    CMD+=(--reasoning-parser "${REASONING_PARSER}")
+fi
 exec "${CMD[@]}"
 ```
 
@@ -90,6 +95,7 @@ exec "${CMD[@]}"
 | 改卡数 | `TENSOR_PARALLEL_SIZE`，同时改 docker-compose 的 `devices` |
 | 不是 Qwen3.5 架构 | `ENABLE_MTP=0`（前提是不需要投机解码）|
 | 不用 Function Call | `ENABLE_TOOL_CALL=0` |
+| 不想拆思考内容 | `ENABLE_REASONING=0` |
 | 别的特殊参数 | 塞进 `EXTRA_ARGS` |
 
 910A 的算子依赖（`VLLM_ASCEND_LEGACY_910_OP_SRC` 那几个）跟模型无关，什么模型都得留着。

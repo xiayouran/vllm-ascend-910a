@@ -92,6 +92,7 @@ snapshot_download(
 ## API 用法
 
 ```bash
+# 思考在 reasoning 字段，回答在 content（启动要加 --reasoning-parser qwen3）
 # 关掉思考
 "chat_template_kwargs": {"enable_thinking": false}
 

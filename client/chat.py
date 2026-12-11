@@ -50,6 +50,8 @@ def chat(messages, *, tools=None, enable_thinking=True, stream=False, max_tokens
 def show(title, result):
     print(f"\n{'=' * 60}\n{title}\n{'-' * 60}")
     msg = result["choices"][0]["message"]
+    if msg.get("reasoning"):
+        print("reasoning:", msg["reasoning"][:500])
     print("content:", (msg.get("content") or "")[:500])
     if msg.get("tool_calls"):
         print("tool_calls:", json.dumps(msg["tool_calls"], ensure_ascii=False))

@@ -2,14 +2,44 @@
 
 都在跑起来的服务上试过，下面是实测结果。
 
+## 思考内容和回答分开
+
+默认情况下模型会先思考再回答。思考内容和回答在同一个 `content` 里，中间夹一个 `</think>`：
+
+```
+用户问"你是谁"，这是一个简单的身份询问...
+就按这个回复。
+</think>
+你好！我是通义千问（Qwen）...
+```
+
+要拆成两个字段，启动加 `--reasoning-parser qwen3`：
+
+```bash
+--reasoning-parser qwen3
+```
+
+加完之后，思考进了 `message.reasoning`，`message.content` 只剩回答，两边都不带 `<think>` 标签：
+
+```json
+{
+  "content": "\n\n1 + 1 = 2。在通常的十进制算术里，1 加 1 的结果是 2。",
+  "reasoning": "用户问"1+1等于几？"。需要直接回答，注意是在十进制算术下。\n"
+}
+```
+
+字段名是 `reasoning`（这个定制 vLLM 的叫法），不是新版 vLLM 的 `reasoning_content`。读的时候认准 `reasoning`。
+
+不加这个参数的话，`reasoning` 字段是 null，思考全混在 `content` 里。这个镜像注册了 `qwen3` parser（`vllm/reasoning/__init__.py` 里），命令行 `--help` 不显示，但参数确实能用。
+
 ## 关掉思考
 
-官方说可以配 API 参数跳过思考，这个参数是 `chat_template_kwargs`。
+不想让模型思考，配 API 参数 `chat_template_kwargs`：
 
 | 方式 | 结果 |
 |---|---|
-| 默认 | 输出带 `<think>...</think>\n\n北京`，prompt 62 tokens |
-| `chat_template_kwargs: {"enable_thinking": false}` | 直接输出"北京"，无思考，prompt 22 tokens |
+| 默认（开了 reasoning-parser） | `content` 是回答，`reasoning` 是思考，两个字段 |
+| `chat_template_kwargs: {"enable_thinking": false}` | 直接输出"北京"，无思考，prompt 22 tokens，`reasoning` 为空 |
 | `/no_think` 前缀 | 没用，那是老版 Qwen 的用法 |
 
 ```json
@@ -66,7 +96,7 @@ Qwen3.8 的 chat template 用的是 Qwen3 特有的 XML 格式：
 | 两个工具 + "现在纽约几点" | 选了 `get_time({"city":"纽约"})` |
 | 不带 tools 的问答 | 正常 |
 
-工具调用时，`content` 字段会残留思考文本（以 `</think>` 结尾），但 `tool_calls` 是对的。应用层读 `tool_calls` 就行。想让 content 干净，加上 `chat_template_kwargs.enable_thinking=false`，两者不冲突。
+工具调用时 `tool_calls` 是对的。没开 reasoning-parser 的时候 `content` 会残留思考文本，开了之后 `content` 是空的，思考在 `reasoning` 里。应用层读 `tool_calls` 就行。不想出思考就加 `chat_template_kwargs.enable_thinking=false`，跟 function call 不冲突。
 
 ## 多模态
 

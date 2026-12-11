@@ -23,10 +23,12 @@ MTP_METHOD="${MTP_METHOD:-qwen3_5_mtp}"
 NUM_SPECULATIVE_TOKENS="${NUM_SPECULATIVE_TOKENS:-3}"
 ENABLE_TOOL_CALL="${ENABLE_TOOL_CALL:-1}"
 TOOL_CALL_PARSER="${TOOL_CALL_PARSER:-qwen3_xml}"
+ENABLE_REASONING="${ENABLE_REASONING:-1}"
+REASONING_PARSER="${REASONING_PARSER:-qwen3}"
 
 echo "启动配置：model=${MODEL_PATH} name=${SERVED_MODEL_NAME} tp=${TENSOR_PARALLEL_SIZE}"
 echo "  dtype=${DTYPE} max_len=${MAX_MODEL_LEN} max_seqs=${MAX_NUM_SEQS} gpu_mem=${GPU_MEMORY_UTILIZATION}"
-echo "  MTP=${ENABLE_MTP} (${MTP_METHOD}, n=${NUM_SPECULATIVE_TOKENS}) tool_call=${ENABLE_TOOL_CALL} (${TOOL_CALL_PARSER})"
+echo "  MTP=${ENABLE_MTP} (${MTP_METHOD}, n=${NUM_SPECULATIVE_TOKENS}) tool_call=${ENABLE_TOOL_CALL} (${TOOL_CALL_PARSER}) reasoning=${ENABLE_REASONING} (${REASONING_PARSER})"
 echo "  SOC_VERSION=${SOC_VERSION:-<unset>}"
 
 # 用数组构建命令，避免 JSON 引号被 shell 破坏
@@ -56,6 +58,11 @@ fi
 # Qwen3 的 tool call 是 XML 格式，parser 用 qwen3_xml，见 docs/05
 if [ "${ENABLE_TOOL_CALL}" = "1" ]; then
     CMD+=(--enable-auto-tool-choice --tool-call-parser "${TOOL_CALL_PARSER}")
+fi
+
+# 把 <think>...</think> 拆到 reasoning 字段，content 只留回答，见 docs/05
+if [ "${ENABLE_REASONING}" = "1" ]; then
+    CMD+=(--reasoning-parser "${REASONING_PARSER}")
 fi
 
 # 追加用户自定义参数（空格分隔，如 "--kv-cache-memory-bytes 6442450944"）

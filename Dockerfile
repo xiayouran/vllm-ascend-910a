@@ -37,7 +37,9 @@ ENV MODEL_PATH=/data/model \
     MTP_METHOD=qwen3_5_mtp \
     NUM_SPECULATIVE_TOKENS=3 \
     ENABLE_TOOL_CALL=1 \
-    TOOL_CALL_PARSER=qwen3_xml
+    TOOL_CALL_PARSER=qwen3_xml \
+    ENABLE_REASONING=1 \
+    REASONING_PARSER=qwen3
 
 WORKDIR /data
 
