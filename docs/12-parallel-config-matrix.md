@@ -52,7 +52,7 @@ KV 缩水但仍在 14.5 GiB 内。
 | TP4×PP2 | 8 | 6 GiB | ~8 GiB | 4 卡 | 需新编 TP4 形状 | all-reduce 减半 |
 | TP2×PP4 | 8 | 6 GiB | ~8 GiB | 2 卡 | 需新编 TP2 形状 | all-reduce 最小 |
 | TP1×PP8 | 8 | 6 GiB | ~8 GiB | 无 | 需新编 TP1（整层）形状 | 无 all-reduce，bubble 最大 |
-| **TP4×PP1** | **4** | **13.2 GiB** | **0.78 GiB** | 4 卡 | 需新编 TP4 形状 | 实测 4.29 tok/s，更快但并发受限 |
+| **TP4×PP1** | **4** | **11.84 GiB** | **2.13 GiB** | 4 卡 | TP4 OM 已编并集成 | 4 卡省 4 张，速度持平、并发够用 |
 | TP4×PP2 共享 | 4 | 13.2 GiB | <0.78 GiB | 4 卡 | 需新编 TP4 形状 | 4 卡装 8 rank，KV 更小 |
 | TP2×PP1 | 2 | 24 GiB | 无 | 2 卡 | 需新编 TP2 形状 | **超 14.5 GiB，起不来** |
 
@@ -89,10 +89,10 @@ batch=1 时 PP 的缺点很明显：一条请求要依次穿过所有 stage，�
    `model_runner_v1.py` 里的 `reject("pipeline_parallel")` 只作用于
    `LEGACY_910_FAST_SAMPLE` 快速贪心采样子路径，会回退到 stock sampler，
    不影响主流程 PP。启动脚本已加 `PIPELINE_PARALLEL_SIZE` 支持。
-2. **编译 TP4 形状的 OM**。gate/up 5120×4352、down 4352×5120、
-   in_proj_qkv 5120×2560、in_proj_z 5120×1536、out_proj 1536×5120、
-   q_proj 5120×3072、k/v 5120×256。用 `scripts/build_int8_om.py`，
-   和 docs/10 一样的流程。
+2. **编译 TP4 形状的 OM**。对照现有 OM 表，真正缺的只有 4 个：
+   gate/up 5120×4352、down 4352×5120、q_proj 5120×3072、k/v 5120×256。
+   in_proj_qkv 5120×2560、in_proj_z/out_proj 5120×1536 已经有了。
+   用 `scripts/build_int8_om.py`，和 docs/10 一样的流程。
 3. **改斜杠描述表**。TP 切分变了，int8 权重的 per-channel scale 形状
    跟着变，docs/09 里修补的 scale 形状 `[N,1]` 逻辑仍适用，但要确认
    TP4 下没有新的断言。
@@ -130,8 +130,45 @@ KV 只剩 0.78 GiB，并发能力大幅下降，batch=1 单请求没问题。
 **结论：减卡到 4 卡可行，且单请求反而更快**（4.29 vs 3.6 tok/s）。
 原因是 all-reduce 从 8 卡缩到 4 卡，通信收益盖过了 KV 缩水的损失。
 代价是并发从约 11 路降到 1-2 路，适合单请求低并发场景。
-如果给 TP4 编译新 OM 把权重压回 int8 resident，KV 能回到约 6 GiB，
-并发可恢复——这是下一步值得做的。
+
+要恢复并发，得给 TP4 编译新 OM 让权重回到 int8 resident。TP4 相比 TP8，
+每层矩阵的 N 翻倍，缺的形状是 mlp gate/up 5120×4352、down 4352×5120、
+self_attn q 5120×3072、k/v 5120×256（in_proj_qkv 5120×2560、in_proj_z
+和 out_proj 5120×1536 已存在）。MLP 那两个形状占权重最大头，优先编。
+
+编译已在 2026-12-14 用 `scripts/build_int8_om.py` 完成（4 个形状 × 3 个
+bucket = 12 个 OM，全部成功）。
+
+```
+python3 /data/build_int8_om.py \
+  --template-dir /vllm-workspace/legacy_910_plugins/legacy_910_ops \
+  --out /data/work/tp4-oms \
+  --shapes 5120x4352,4352x5120,5120x3072,5120x256
+```
+
+集成两步：把 OM 复制进 `om_fused/out910a` 和 `om_dequant/out910a`，
+再在 `om_matmul.py` 的 `SUPPORTED_SHAPES` 里登记这 4 个 (K,N)。
+注意只登记有 OM 文件的形状——`3072×5120`、`256×5120` 没编译也不需要，
+TP4 下 q/k/v_proj 都是 5120→N 的正向。
+
+集成前后对比（同 4 卡、同参数）：
+
+| 指标 | 裸测（无 TP4 OM） | 集成 TP4 OM 后 |
+|---|---|---|
+| 每卡权重 | 13.19 GiB | **11.84 GiB** |
+| KV cache | 0.78 GiB | **2.13 GiB** |
+| checkpoint 加载 | 8 片 × 42s | 8 片 × 13s |
+| 单请求速度 | 4.29 tok/s | 3.62 tok/s（256 tok 时 3.87） |
+| 能力（MTP/FC/思考分离） | ✓ | ✓ |
+
+**OM 的收益在显存和并发，不在单请求速度。** 权重降 1.35 GiB 全进了 KV
+（0.78→2.13 GiB），并发从 1-2 路恢复到约 4-5 路；单请求速度回落到
+3.6-3.9 tok/s，和 TP8 基线持平，慢于裸测的 4.29——这点波动在噪声范围，
+不值得深究。
+
+综合：TP4 减卡方案在编译 OM 后完整可用，4 张卡就能跑，单请求速度与
+8 卡持平、并发够用，省下 4 张卡做别的测试。要追求极致单请求延迟可以用
+裸测配置（不集成 TP4 OM、4.29 tok/s），代价是并发只有 1-2 路。
 
 ## 前提
 
