@@ -1,6 +1,6 @@
 # 双 TP4 实例 + nginx 统一入口。
 # 8 卡在一个容器里独占，内部两个进程各用 4 卡（0-3 / 4-7），监听
-# 8001/8002；nginx 对外暴露 8000。
+# 8001/8002；nginx 对外暴露 30001。
 #
 # 为什么不是两个容器：这台 910A 的 NPU 是单容器独占模式，第二个容器
 # import vllm_ascend_C 会 SIGABRT（见 docs/13）。所以只能单容器双进程。
@@ -33,7 +33,8 @@ services:
     volumes:
       - /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
       - /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro
-      - ${MODEL_HOST_PATH:-/mnt/storage/liyanpeng/huggingface/orcarouter/Qwen3.8-27B-Uncensored-INT8}:/data/model:ro
+      # 权重默认走本地 NVMe 副本（开机自启不能依赖 NFS，见 docs/13）
+      - ${MODEL_HOST_PATH:-/data1/liyanpeng/models/Qwen3.8-27B-Uncensored-INT8}:/data/model:ro
       - ./scripts:/data/scripts:ro
     environment:
       SOC_VERSION: ascend910a

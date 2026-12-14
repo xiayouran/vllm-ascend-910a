@@ -76,14 +76,40 @@ docker run --rm --entrypoint bash vllm-ascend-910a:qwen38-dual -c \
 - **不要设 `HCCL_IF_BASE_PORT`**。排查中加过它，但崩溃根因是容器独占，
   去掉它更干净——两个进程靠 visible devices 分通信域，默认端口不冲突。
 
-## 启动
+## 启动（compose 托管，开机自启）
 
 ```bash
 cd /data1/liyanpeng/dual
 docker-compose -f docker-compose.dual.yml up -d
-# 等三个 /health 都返回 OK（INT8 权重在 NFS 上，加载约 4-5 分钟）
-for p in 30001 8001 8002; do curl -s http://127.0.0.1:$p/health; echo " :$p"; done
+# 后端就绪后用 /v1/models 判断（/health 端点 vLLM 返回空是正常的）
+for p in 8001 8002; do curl -s http://127.0.0.1:$p/v1/models | head -c 40; echo " :$p"; done
+curl -s http://127.0.0.1:30001/v1/models | head -c 40; echo " :30001"
 ```
+
+两个服务都设了 `restart: unless-stopped`，宿主机重启后 docker 自动拉起。
+`dual_entrypoint.sh` 作为容器主进程负责：拉驱动守护进程 → 起 A →
+**等 A 完全就绪** → 起 B → `wait -n` 监听，任一实例退出就重启整个容器。
+
+**串行启动是硬性要求**：脚本会轮询 8001 的 `/v1/models` 直到返回模型名
+（最多 900s），A 没起来绝不起 B。早期版本同时拉起两个进程，一起读 NFS
+权重把存储服务端卡死，整机进入 D 状态、load 647（见下方实测）。
+
+### 权重放本地盘
+
+compose 默认挂载 `/data1/liyanpeng/models/Qwen3.8-27B-Uncensored-INT8`
+（本地 NVMe，1.4 TiB 空闲），不再依赖 NFS。拷一份权重过去即可：
+
+```bash
+mkdir -p /data1/liyanpeng/models
+cp -a /mnt/storage/liyanpeng/huggingface/orcarouter/Qwen3.8-27B-Uncensored-INT8 \
+      /data1/liyanpeng/models/
+# 校验：md5 对比其中一个分片
+md5sum /mnt/storage/.../Qwen3.8-27B-Uncensored-INT8/model-00001-of-00007.safetensors \
+       /data1/liyanpeng/models/Qwen3.8-27B-Uncensored-INT8/model-00001-of-00007.safetensors
+```
+
+要用别的路径可设环境变量 `MODEL_HOST_PATH`。本地盘冷读秒级，NFS 冷读
+约 116 s/片（8 片 13 分钟），开机自启必须走本地盘。
 
 统一入口是 `http://<host>:30001/v1`，后端 8001/8002。两个实例都用
 `--served-model-name qwen3.8`，客户端无感。
