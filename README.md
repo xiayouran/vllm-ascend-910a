@@ -34,6 +34,7 @@ vllm serve /data/model \
 │   ├── 07-docker-deployment.md         # Docker 代码说明
 │   ├── 08-speed-optimization.md        # 显存真相、加速手段实测与调研
 │   ├── 09-int8-quantization.md          # W8A8 int8 权重适配
+│   ├── 10-extend-int8-shapes.md          # 给 int8 算子编译新形状 OM 的可行性
 │   └── ACKNOWLEDGEMENTS.md             # 致谢
 └── scripts/
     ├── build.sh                # 构建镜像
@@ -44,6 +45,7 @@ vllm serve /data/model \
     ├── enable_function_call.sh # 给已有服务加 function call
     ├── prepare_int8.py         # 把 llm-compressor int8 权重整理成 910A 可读
     ├── patch_910_quant_scale.py # 修补 910A 量化的 scale 形状
+    ├── build_int8_om.py        # 用 atc 给 int8 算子编译新形状 OM
     ├── verify_capabilities.py  # 能力验证
     └── bench_speed.py          # 测速
 ```
