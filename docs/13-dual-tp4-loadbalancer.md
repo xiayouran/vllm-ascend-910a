@@ -103,3 +103,68 @@ for p in 30001 8001 8002; do curl -s http://127.0.0.1:$p/health; echo " :$p"; do
 - **长上下文**：每实例 KV 只有 2.13 GiB（TP8 是 7.94 GiB），单个超长
   会话放不进一个实例。拆分适合"很多个中等长度请求"。
 - 两个实例共享容器的 CPU/内存，进程级隔离弱于容器级，但 NPU 侧已分开。
+
+## 实测记录（2026-12-14）
+
+双实例 + 统一入口已在 39 上跑通，以下是踩过的坑和最终数据。
+
+### 坑：两个进程同时读 NFS 会把整机拖垮
+
+第一次让 A、B 同时从 `/mnt/storage`（`192.168.250.29:/FS/nas_ai`）加载
+29 GiB 权重，NFS 服务端卡住，两个进程全停在 D 状态（不可中断 IO）。
+现象很有迷惑性：
+
+- TCP 端口 22/8001 都 open，ICMP 通的，但 sshd banner 和 vLLM HTTP
+  都不返回；
+- `load average` 飙到 **647**，内存 235/254 GiB；
+- `pkill -9` 杀不掉 D 状态进程，它们变成僵尸挂在容器主进程
+  `sleep infinity` 下，父进程不 wait 就一直留着。
+
+恢复办法：NFS 恢复后 `ls /mnt/storage/...` 能返回，再
+`docker restart qwen38-910a` 让 init 回收僵尸，内存立刻从 235 GiB 降到
+16 GiB，load 逐步回落。**关键是串行启动**：等 A 完全就绪再起 B，
+第二个进程读的是页缓存，既快又不会二次压垮 NFS。
+
+### 坑：容器重启后驱动守护进程没了
+
+`docker restart` 之后 `slogd`/`dmp_daemon` 不会自动拉起（entrypoint 里
+的 lspci 分支在新容器里判断不一致），直接起 vLLM 会崩在
+`basic_string::_S_construct null not valid`。启动前先手动补 daemon：
+
+```bash
+docker exec qwen38-910a bash -c '
+  source /usr/local/Ascend/ascend-toolkit/set_env.sh 2>/dev/null || true
+  for d in slogd dmp_daemon; do
+    pgrep -x $d >/dev/null 2>&1 && continue
+    BIN=$(find /usr/local/Ascend -type f -name $d 2>/dev/null | head -1)
+    [ -n "$BIN" ] && nohup $BIN >/dev/null 2>&1 &
+  done'
+```
+
+### 建议：把权重拷到本地盘
+
+NFS 冷读约 **116 s/片**，8 片要 13 分钟。`/data1` 有 1.4 TiB 空闲，
+把 INT8 权重（29 GiB）拷到 `/data1/liyanpeng/models/` 后，加载只读本地
+NVMe，既快又不依赖网络存储。生产环境建议这么做，把 `/data/model` 的
+挂载源改到本地副本即可，其余配置不变。
+
+### 验证结果
+
+| 项 | 结果 |
+|---|---|
+| 统一入口 | `http://<host>:30001/v1` 正常，`/v1/models` 返回 qwen3.8 |
+| 基础推理 | 正常，`content` 与 `reasoning` 分离（reasoning_tokens=18） |
+| Function Call | 正确返回 `get_weather({"city":"北京"})` |
+| 单请求速度 | 191 out tokens / 47 s ≈ **4.06 tok/s**（含首 token 延迟，与 TP4 基线一致） |
+| 负载均衡 | nginx access log 显示 12 个请求严格交替到 8001/8002 |
+| 稳定性 | 两实例共存时内存 106 GiB、load≈3，无崩溃 |
+
+为便于确认分发，nginx 的 access log 格式带上了 `$upstream_addr`：
+
+```nginx
+log_format upstream_log '$remote_addr $upstream_addr $status "$request"';
+access_log /var/log/nginx/access.log upstream_log;
+```
+
+`docker logs qwen38-lb` 可直接看到每个请求落到哪个后端。
+verify 脚本在 `scripts/verify_dual.sh` / `verify_dual.py`。
