@@ -244,10 +244,19 @@ decode 时就省掉每 token 的 out_proj all-reduce。这正好打在前面定�
   `SO_REUSEADDR` 也压不住。清了 1736 个 `/dev/shm/sem.mp-*` 和 `psm_*` 残留
   也没用——最后是靠换冷门端口才绕过 bind。
 
-结论：`GDN_REPLICATE` 的理论收益成立、社区验证过组合可用，但在这台机器上
-暂时没法做干净的 A/B。要继续验证，得先让宿主机稳定（避开 k8s 重启窗口），
-固定用一个冷门端口（如 8123），再单独做 replicate 开/关对照。在那之前，
-最终配置仍以 `GDN_CONV_FUSED=1` 为准。
+补测后结论收紧了一步：这不是偶发的系统抖动，是可复现的卡死。第二次用
+冷门端口 8123 干净启动（绕开了 bind 问题），权重同样加载完（259 秒），
+`replicate=True` 也已识别，但日志时间戳在 07:30:36 之后直接跳到 07:47:15
+崩溃，中间 17 分钟无任何输出；`GDN_REPLICATED` 计数始终为 0，说明卡在
+`process_weights_after_loading` 里那次全量 out_proj 的 all-gather，还没走到
+打印复制完成的日志。第一次是 19 分钟卡死，这次 17 分钟，模式一致。
+
+所以 `GDN_REPLICATE` 虽在社区的 TP4/35B 上能用，但在本模型（48 个
+linear_attention 层、hidden 5120）TP8 下，加载后的权重复制 all-gather 会
+卡死。可能是层数和矩阵规模放大后 8 卡 all-gather 的同步超时，也可能撞上
+14.5 GiB 单卡显存上限——日志里没有 OOM 或断言，进程是被整体杀掉，更像
+前者。真要继续得改 `GDN_REPLICATE_SOURCE` 或减小层组，属于逐层适配，投入
+产出比低，停在这里。最终配置仍以 `GDN_CONV_FUSED=1` 为准。
 
 ### 一个运维层面的发现
 
