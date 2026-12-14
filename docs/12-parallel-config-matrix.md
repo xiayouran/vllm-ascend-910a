@@ -7,11 +7,21 @@ vLLM 支持 TP × PP 组合。这篇把可行配置算清楚，留作待验证�
 ## 一个要先纠正的错误判断
 
 docs/11 里我把 TP4 否掉了，理由是"每卡权重翻倍到 12 GiB，撞 14.5 GiB
-上限"。那个推理假设了"TP4 = 只用 4 张卡"。不对。
+上限"。那个推理有两处错。
 
-总权重是固定的，8 卡上 TP8 每卡 resident 6.03 GiB，全模型约 48 GiB。
-如果保持 8 卡、改成 TP4 × PP2，每卡权重仍是 48 / (4×2) = 6 GiB，
-没有翻倍。变的只是切分维度：
+第一处：12 GiB 其实没撞上限。单进程 ACL 硬限是 14.5 GiB，12 GiB 权重
+仍留约 2.5 GiB 给 KV cache，装得下、能启动，只是并发比 TP8 小。真正撞
+上限的是 TP2 单卡——权重 24 GiB，直接超过 14.5 GiB，起不来。
+
+第二处：resident 权重不随 checkpoint 缩水。int8 checkpoint 在磁盘上只有
+30 GB，但形状不匹配时会在加载时反量化回 FP16 resident，每卡仍是 6.94 GiB
+（docs/09 实测）；编译新 OM 后才降到 6.03 GiB（docs/10）。所以算每卡
+权重要用 resident 总量约 48 GiB，不是 checkpoint 的 30 GB。
+
+卡数也不必等于 8。总权重要分摊到 TP×PP 个 rank，卡的用量就是 TP×PP
+（一代 910 支持多 worker 共享一张卡，所以 PP 段数可以大于物理卡数）。
+
+变的只是切分维度：
 
 - TP 切每层的矩阵，代价是每层一次 TP 组内的 all-reduce
 - PP 按层切，代价是相邻 stage 之间的点到点 send/recv
@@ -30,22 +40,32 @@ TP8×PP4 下照样能用，不用重编。
 5120×4352 等，docs/10 里查过这些 OM 不存在，会回退 FP16。所以要
 先把 TP4/TP2 的形状编译出来，才能公平比较。
 
-## 待验证配置矩阵
+## 配置矩阵（含减卡）
 
-按 all-reduce 开销从大到小排。每卡权重一栏按 48 GiB 总量 / (TP×PP) 算，
-都在这个配置的 8 卡上。
+每卡权重按 resident 总量 48 GiB / (TP×PP) 算。分两类：保持 8 卡的
+（前四行）每卡 6 GiB、KV 充足；真正减少卡用的（后三行）每卡权重翻倍，
+KV 缩水但仍在 14.5 GiB 内。
 
-| 配置 | 卡数 | 每卡权重 | all-reduce 组 | 段间通信 | OM 形状 | 预期 |
+| 配置 | 卡数 | 每卡权重 | KV 余量 | all-reduce 组 | OM 形状 | 预期 |
 |---|---|---|---|---|---|---|
-| TP8×PP1 | 8 | 6 GiB | 8 卡 | 无 | 已有 | 当前基线 3.6 tok/s |
-| TP4×PP2 | 8 | 6 GiB | 4 卡 | 2 段点到点 | 需新编 TP4 形状 | all-reduce 减半 |
-| TP2×PP4 | 8 | 6 GiB | 2 卡 | 4 段点到点 | 需新编 TP2 形状 | all-reduce 最小化 |
-| TP1×PP8 | 8 | 6 GiB | 无 | 8 段点到点 | 需新编 TP1（完整层）形状 | 无 all-reduce，但 bubble 最大 |
-| TP4×PP1 | 4 | 12 GiB | 4 卡 | 无 | 需新编 TP4 形状 | 撞 14.5 GiB 上限，KV 极小 |
-| TP8 + 两实例 | 8+8 | 6 GiB | 8 卡 | 无 | 已有 | 需 16 卡，不适用 |
+| TP8×PP1 | 8 | 6 GiB | ~8 GiB | 8 卡 | 已有 | 当前基线 3.6 tok/s |
+| TP4×PP2 | 8 | 6 GiB | ~8 GiB | 4 卡 | 需新编 TP4 形状 | all-reduce 减半 |
+| TP2×PP4 | 8 | 6 GiB | ~8 GiB | 2 卡 | 需新编 TP2 形状 | all-reduce 最小 |
+| TP1×PP8 | 8 | 6 GiB | ~8 GiB | 无 | 需新编 TP1（整层）形状 | 无 all-reduce，bubble 最大 |
+| **TP4×PP1** | **4** | **13.2 GiB** | **0.78 GiB** | 4 卡 | 需新编 TP4 形状 | 实测 4.29 tok/s，更快但并发受限 |
+| TP4×PP2 共享 | 4 | 13.2 GiB | <0.78 GiB | 4 卡 | 需新编 TP4 形状 | 4 卡装 8 rank，KV 更小 |
+| TP2×PP1 | 2 | 24 GiB | 无 | 2 卡 | 需新编 TP2 形状 | **超 14.5 GiB，起不来** |
 
-注意最后两行：不减卡数的话，TP×PP 的乘积决定每卡权重。只要乘积是 8，
-每卡就装得下。真正装不下的是"用更少的卡同时保持 TP 不变"。
+关键结论：
+
+- 保 8 卡时，TP×PP=8，每卡 6 GiB，随便切都装得下，改 TP 只影响
+  all-reduce 组大小和 bubble，不影响显存。
+- 减卡到 4 卡时，TP×PP=4，每卡约 13 GiB（OM 未编译时全 FP16），能启动
+  但 KV 只剩 0.78 GiB，并发下降；batch=1 单请求够用且更快。
+- 减到 2 卡时每卡 24 GiB，撞 ACL 硬限，直接起不来——这是卡数下限。
+- 一代 910 支持多 worker 共享一张卡（worker.py 里的
+  `legacy_shared_device` 分支），所以 TP×PP 可以大于物理卡数，用 4 张
+  物理卡跑 TP4×PP2 这类配置也是可选的。
 
 ## PP 的代价：流水线气泡
 
@@ -63,9 +83,12 @@ batch=1 时 PP 的缺点很明显：一条请求要依次穿过所有 stage，�
 
 ## 实施前要确认的三件事
 
-1. **镜像是否支持 PP**。代码里有 `VLLM_ASCEND_LEGACY_910_PP_DEBUG`、
-   `VLLM_ASCEND_LEGACY_910_PP_LAYER_SPLIT` 开关，说明社区为一代 910
-   改过 PP 路径。要读一下这两个开关的默认值和约束。
+1. **镜像是否支持 PP**（已确认）。代码里有 `VLLM_ASCEND_LEGACY_910_PP_DEBUG`、
+   `VLLM_ASCEND_LEGACY_910_PP_LAYER_SPLIT` 开关，社区为一代 910 改过 PP
+   路径（worker.py 的 `legacy_shared_device` 分支允许一卡多 worker）。
+   `model_runner_v1.py` 里的 `reject("pipeline_parallel")` 只作用于
+   `LEGACY_910_FAST_SAMPLE` 快速贪心采样子路径，会回退到 stock sampler，
+   不影响主流程 PP。启动脚本已加 `PIPELINE_PARALLEL_SIZE` 支持。
 2. **编译 TP4 形状的 OM**。gate/up 5120×4352、down 4352×5120、
    in_proj_qkv 5120×2560、in_proj_z 5120×1536、out_proj 1536×5120、
    q_proj 5120×3072、k/v 5120×256。用 `scripts/build_int8_om.py`，
@@ -82,8 +105,35 @@ batch=1 时 PP 的缺点很明显：一条请求要依次穿过所有 stage，�
 4. 同条件测速，和 3.6 tok/s 基线比
 5. 若净收益，保留；否则试 TP2×PP4；再不行回退 TP8
 
+## 实测：SSH 恢复后跑 TP4×PP1（4 卡）
+
+2026-12-14 SSH 恢复，8 卡全空闲（无 NPU 进程），用 4 卡做了减卡裸测。
+启动命令和基线唯一的区别是 `--tensor-parallel-size 4`、
+`ASCEND_RT_VISIBLE_DEVICES=0,1,2,3`、`--max-num-seqs 8`，其余
+（MTP、GDN_CONV_FUSED、int8、eager）不变。
+
+实测结果：
+
+| 指标 | TP8 基线 | TP4×PP1（4 卡）实测 |
+|---|---|---|
+| 每卡权重 | 6.03 GiB | **13.19 GiB** |
+| KV cache | 7.94 GiB | **0.78 GiB** |
+| 单请求速度 | 3.6 tok/s | **4.29 tok/s**（128 tok）/ 3.83（256 tok） |
+| MTP 无乱码 | ✓ | ✓ |
+| Function Call | ✓ | ✓（正确解析 get_weather 参数） |
+| 思考分离 | ✓ | ✓（reasoning 与 content 分字段） |
+
+每卡权重比预估的 12 GiB 高，因为 TP4 形状 OM 没编译，13.19 GiB
+全是反量化后的 FP16 resident（TP8 下编译了新 OM 才降到 6.03）。
+KV 只剩 0.78 GiB，并发能力大幅下降，batch=1 单请求没问题。
+
+**结论：减卡到 4 卡可行，且单请求反而更快**（4.29 vs 3.6 tok/s）。
+原因是 all-reduce 从 8 卡缩到 4 卡，通信收益盖过了 KV 缩水的损失。
+代价是并发从约 11 路降到 1-2 路，适合单请求低并发场景。
+如果给 TP4 编译新 OM 把权重压回 int8 resident，KV 能回到约 6 GiB，
+并发可恢复——这是下一步值得做的。
+
 ## 前提
 
-服务器 SSH 从 2026-12-14 中午起卡在 banner 交换连不上（ping 通、22 端口
-开但无 banner），上面所有步骤都要等 SSH 恢复。恢复后先按 docs/11 末尾
-的恢复步骤清理残留进程。
+服务器 SSH 曾在 2026-12-14 中午卡在 banner 交换；当天下午恢复。恢复后
+按 docs/11 末尾的步骤清理残留进程即可。

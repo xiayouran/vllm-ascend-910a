@@ -12,6 +12,9 @@ fi
 MODEL_PATH="${MODEL_PATH:-/data/model}"
 SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-qwen3.8}"
 TENSOR_PARALLEL_SIZE="${TENSOR_PARALLEL_SIZE:-8}"
+# PP 按层切，不切单层矩阵，所以复用现有 OM 形状；一代 910 支持多 worker
+# 共享一张卡，PP 段数可以大于物理卡数。见 docs/12。
+PIPELINE_PARALLEL_SIZE="${PIPELINE_PARALLEL_SIZE:-1}"
 DTYPE="${DTYPE:-float16}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-32768}"
 MAX_NUM_SEQS="${MAX_NUM_SEQS:-16}"
@@ -28,7 +31,7 @@ REASONING_PARSER="${REASONING_PARSER:-qwen3}"
 # 量化方法。BF16 权重留空；910A 的 int8 权重填 ascend，见 docs/09
 QUANTIZATION="${QUANTIZATION:-}"
 
-echo "启动配置：model=${MODEL_PATH} name=${SERVED_MODEL_NAME} tp=${TENSOR_PARALLEL_SIZE}"
+echo "启动配置：model=${MODEL_PATH} name=${SERVED_MODEL_NAME} tp=${TENSOR_PARALLEL_SIZE} pp=${PIPELINE_PARALLEL_SIZE}"
 echo "  dtype=${DTYPE} max_len=${MAX_MODEL_LEN} max_seqs=${MAX_NUM_SEQS} gpu_mem=${GPU_MEMORY_UTILIZATION}"
 echo "  MTP=${ENABLE_MTP} (${MTP_METHOD}, n=${NUM_SPECULATIVE_TOKENS}) tool_call=${ENABLE_TOOL_CALL} (${TOOL_CALL_PARSER}) reasoning=${ENABLE_REASONING} (${REASONING_PARSER})"
 echo "  quantization=${QUANTIZATION:-<none>} SOC_VERSION=${SOC_VERSION:-<unset>}"
@@ -70,6 +73,11 @@ fi
 # 把 <think>...</think> 拆到 reasoning 字段，content 只留回答，见 docs/05
 if [ "${ENABLE_REASONING}" = "1" ]; then
     CMD+=(--reasoning-parser "${REASONING_PARSER}")
+fi
+
+# PP>1 才显式传，默认 1 时不加，保持已验证的基线命令不变
+if [ "${PIPELINE_PARALLEL_SIZE}" -gt 1 ]; then
+    CMD+=(--pipeline-parallel-size "${PIPELINE_PARALLEL_SIZE}")
 fi
 
 # 追加用户自定义参数（空格分隔，如 "--kv-cache-memory-bytes 6442450944"）
