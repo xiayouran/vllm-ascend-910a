@@ -20,7 +20,9 @@ vllm serve /data/model \
 ```
 .
 ├── Dockerfile                  # 镜像定义
-├── docker-compose.yml          # 8 卡映射、模型挂载、健康检查
+├── docker-compose.yml          # 8 卡映射、模型挂载、健康检查（单 TP8 实例）
+├── docker-compose.dual.yml     # 双 TP4 实例 + nginx 统一入口（见 docs/13）
+├── nginx/nginx.conf            # 反代配置：SSE 流式、least_conn、被动健康检查
 ├── Makefile                    # build/up/logs/health 等命令
 ├── config/serve.env.example    # 参数配置样例，换模型改这里
 ├── client/chat.py              # 客户端示例
@@ -37,6 +39,7 @@ vllm serve /data/model \
 │   ├── 10-extend-int8-shapes.md          # 给 int8 算子编译新形状 OM 的可行性
 │   ├── 11-graph-and-comm-directions.md   # 图模式与通信：能拿到什么、试验顺序
 │   ├── 12-parallel-config-matrix.md      # TP/PP 配置矩阵与 OM 复用关系
+│   ├── 13-dual-tp4-loadbalancer.md       # 双 TP4 + nginx：单容器双进程与卡独占坑
 │   └── ACKNOWLEDGEMENTS.md             # 致谢
 └── scripts/
     ├── build.sh                # 构建镜像
@@ -48,6 +51,8 @@ vllm serve /data/model \
     ├── prepare_int8.py         # 把 llm-compressor int8 权重整理成 910A 可读
     ├── patch_910_quant_scale.py # 修补 910A 量化的 scale 形状
     ├── build_int8_om.py        # 用 atc 给 int8 算子编译新形状 OM
+    ├── dual_entrypoint.sh      # 单容器拉起两个 TP4 进程
+    ├── serve_tp4_instance.sh   # 单个 TP4 实例启动（参数化卡组/端口）
     ├── verify_capabilities.py  # 能力验证
     └── bench_speed.py          # 测速
 ```

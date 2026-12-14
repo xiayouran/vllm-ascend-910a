@@ -1,0 +1,58 @@
+# 双 TP4 实例 + nginx 统一入口。
+# 8 卡在一个容器里独占，内部两个进程各用 4 卡（0-3 / 4-7），监听
+# 8001/8002；nginx 对外暴露 8000。
+#
+# 为什么不是两个容器：这台 910A 的 NPU 是单容器独占模式，第二个容器
+# import vllm_ascend_C 会 SIGABRT（见 docs/13）。所以只能单容器双进程。
+#
+# 前提：已 docker commit 出带 TP4 OM 补丁的镜像 qwen38-dual，见 docs/13。
+# 用法：docker-compose -f docker-compose.dual.yml up -d
+
+services:
+  # ---- 单容器，内部两个 TP4 进程 ----
+  vllm:
+    image: vllm-ascend-910a:qwen38-dual
+    container_name: qwen38-dual
+    restart: unless-stopped
+    network_mode: host
+    shm_size: "64gb"
+    # 覆盖镜像 entrypoint，直接跑双实例管理脚本（脚本从 ./scripts 挂进来）
+    entrypoint: ["/data/scripts/dual_entrypoint.sh"]
+    devices:
+      - /dev/davinci0:/dev/davinci0
+      - /dev/davinci1:/dev/davinci1
+      - /dev/davinci2:/dev/davinci2
+      - /dev/davinci3:/dev/davinci3
+      - /dev/davinci4:/dev/davinci4
+      - /dev/davinci5:/dev/davinci5
+      - /dev/davinci6:/dev/davinci6
+      - /dev/davinci7:/dev/davinci7
+      - /dev/davinci_manager:/dev/davinci_manager
+      - /dev/devmm_svm:/dev/devmm_svm
+      - /dev/hisi_hdc:/dev/hisi_hdc
+    volumes:
+      - /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+      - /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro
+      - ${MODEL_HOST_PATH:-/mnt/storage/liyanpeng/huggingface/orcarouter/Qwen3.8-27B-Uncensored-INT8}:/data/model:ro
+      - ./scripts:/data/scripts:ro
+    environment:
+      SOC_VERSION: ascend910a
+      HCCL_BUFFSIZE: "512"
+      PYTORCH_NPU_ALLOC_CONF: expandable_segments:True
+      VLLM_USE_MODELSCOPE: "False"
+      TORCH_DEVICE_BACKEND_AUTOLOAD: "1"
+      VLLM_ASCEND_LEGACY_910_OP_SRC: /vllm-workspace/legacy_910_plugins/legacy_910_ops
+      VLLM_ASCEND_LEGACY_910_GDN_BATCH_FAST: "0"
+      VLLM_ASCEND_LEGACY_910_GDN_CONV_FUSED: "1"
+      LANG: C.UTF-8
+
+  # ---- nginx：统一入口 30001 ----
+  nginx:
+    image: docker.1ms.run/library/nginx:alpine
+    container_name: qwen38-lb
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - vllm
