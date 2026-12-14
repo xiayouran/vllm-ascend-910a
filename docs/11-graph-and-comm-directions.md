@@ -205,3 +205,54 @@ IndexError 特意关掉的 `GDN_BATCH_FAST`（不碰）。
 算子调度，不是算力。能减少下发次数的融合开关立刻见效；要重构执行路径
 的（图模式、换通信方式）要么绕不开驱动限制，要么这个模型的图编译适配
 成本太高。
+
+## 续：又扫了一遍开关（2026-12-14 下午）
+
+用户问还能不能继续提速，把镜像里全部 `LEGACY_910_*` 开关（70+ 个）连同
+默认值重新扫了一遍。先排除一批已经开着的：`FAST_GREEDY_TOPK`、
+`FAST_TOPK_SAMPLE`、`GDN_FAST`、`GDN_DECODE_FAST`、`GDN_DECODE_FUSED`、
+`GDN_SPEC_FUSED`、`GDN_BATCH_OM` 默认都是 1。我们测速全用 temperature=0，
+`FAST_GREEDY_TOPK=1` 正好覆盖贪心路径，这条没有额外空间。MOE/router
+那批对 dense 模型无效，`GDN_BATCH_FAST` 当初为绕 IndexError 关掉，不碰。
+
+剩下默认关、理论上对得上的只有一组 GDN 投影/复制开关。其中最值得试的是
+`GDN_REPLICATE`——`gdn.py:129` 的注释写得很直白：一代 910 上小的 HCCL
+all-reduce 被下发和同步延迟吃满，而 GDN 的 out_proj 只有约 1 GiB、各 head
+独立，干脆让每个 TP rank 存一份完整 out_proj（加载后一次性 all-gather），
+decode 时就省掉每 token 的 out_proj all-reduce。这正好打在前面定位的
+131 ms 下发瓶颈上。本模型 64 层里约 48 层是 linear_attention，比社区注释
+里写的 30 层还多，理论收益更大。注释同时要求配合 `GDN_INT8_PROJ=1`，
+否则复制出来的全量权重是 FP16，每 token 流式读 2 GiB 反而更慢。
+
+社区 `legacy_910_runtime/tp4_35b_w8a8_81xx_*` 那一批实验日志里，base 配置
+就是 `replicate=True` + int8 投影转换，说明组合本身是通的。
+
+### 这次没验证成，以及原因
+
+这台机器当前状态下没能拿到可靠 A/B，试了多次都卡在环境问题，不是开关
+本身被否掉：
+
+- 第一次启动 `GDN_REPLICATE=1 + GDN_INT8_PROJ=1`，`replicate=True` 在 8 个
+  worker 上都识别了，权重也正常加载完（231 秒），随后进程组卡死约 19 分钟
+  再崩，日志里只有 TBE 子进程的连锁 `ConnectionRefused`，没有 OOM 或断言。
+  那段时间正好撞上宿主机 k8s 在重启一批容器，SSH 也连续卡在 banner 交换，
+  判断是系统级不稳定，不是 replicate 的确定性问题。
+- 后续几次重试全部死在 `OSError: [Errno 98] Address already in use`。注意
+  这不是普通的端口残留：容器内 `ss`、`netstat` 都看不到 LISTEN，但直接用
+  Python `bind(("0.0.0.0", 8000))` 就是失败，换 8123 就成功。宿主机上 etcd
+  和 2379 端口跟 8000/8010 有 ESTAB 连接，加上 host 网络 + 大量 TIME_WAIT，
+  `SO_REUSEADDR` 也压不住。清了 1736 个 `/dev/shm/sem.mp-*` 和 `psm_*` 残留
+  也没用——最后是靠换冷门端口才绕过 bind。
+
+结论：`GDN_REPLICATE` 的理论收益成立、社区验证过组合可用，但在这台机器上
+暂时没法做干净的 A/B。要继续验证，得先让宿主机稳定（避开 k8s 重启窗口），
+固定用一个冷门端口（如 8123），再单独做 replicate 开/关对照。在那之前，
+最终配置仍以 `GDN_CONV_FUSED=1` 为准。
+
+### 一个运维层面的发现
+
+服务重度加载（加载 30 GB checkpoint、replicate all-gather 阶段）时，SSH
+会稳定地卡在 `Connection timed out during banner exchange`，ping 通、22 端口
+开、TCP 能手握，就是服务端不发 banner；等加载结束或进程崩溃后自行恢复。
+后面再测这类长加载，别把这个当成服务器宕机，用 host 网络的 HTTP 端口看
+服务状态比 SSH 可靠。
