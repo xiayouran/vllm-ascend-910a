@@ -35,6 +35,7 @@ vllm serve /data/model \
 │   ├── 08-speed-optimization.md        # 显存真相、加速手段实测与调研
 │   ├── 09-int8-quantization.md          # W8A8 int8 权重适配
 │   ├── 10-extend-int8-shapes.md          # 给 int8 算子编译新形状 OM 的可行性
+│   ├── 11-graph-and-comm-directions.md   # 图模式与通信：能拿到什么、试验顺序
 │   └── ACKNOWLEDGEMENTS.md             # 致谢
 └── scripts/
     ├── build.sh                # 构建镜像
