@@ -125,14 +125,83 @@ VLLM_ASCEND_LEGACY_910_ATTENTION_OM=1
 一旦某个融合算子有 bug 就是乱码（之前 GDN_BATCH_FAST 就踩过），要一个
 一个开、每次跑完整能力验证。
 
-## 建议的试验顺序
+## 逐个实测的结果（2026-12-14）
 
-1. **DIRECT_HCCL=1**（最小改动、不动图、单独可验证）——先量 all-reduce 耗时变化
-2. **TORCHAIR=1 + GRAPH_ALLREDUCE=1 + LAYERWISE=1**（收益最大、风险最高）
-3. 如果 torchair 折腾不通，试 **IPC_ALLREDUCE=1**
-4. 结构性方案：**TP4 + INT8 权重**（现在权重降到 6 GB，有腾挪空间）
-5. 算子融合逐个试，作为补充
+拿到停机授权后按上面的顺序全试了一遍。结论如下，只有一个方向留了下来。
 
-每步都要有停机窗口：910A 单卡单进程独占，改环境变量必须重启服务。
-回退就是把变量去掉。建议每步都先跑一遍 docs/05 的能力验证，确认没有
-状态污染再测速。
+### 1. DIRECT_HCCL —— 不适用，跳过
+
+代码里两道硬门槛：`coordinator.world_size != 4` 直接返回 None（当前 TP8），
+且依赖 `hccl_direct_910a` 扩展——镜像里根本没有这个模块。这是社区给四卡
+MoE 部署写的，和当前 27B dense / TP8 对不上。没有重启试。
+
+### 2. TORCHAIR GE 图 —— 试了两次，放弃
+
+前面铺垫都通了：顶层 `torchair` 包没装，但把
+`torch_npu/dynamo` 加进 sys.path 就能 `import torchair`（用一个 .pth 文件
+持久化）。`--compilation-config '{"mode":1}'` 能触发真正的 GE 编译，日志
+出现 `First-generation 910: torchair full-graph compilation enabled` 和
+`GroupCoordinator.all_reduce captured as HcomAllReduce`，说明 graph allreduce
+确实接上了。
+
+但编译阶段连续撞上 Qwen3.5 特有的两个问题：
+
+- `LAYERWISE=1`：`RuntimeError: layerwise torchair compilation requires a
+  model with .model.layers`。这个模型是 `Qwen3_5ForConditionalGeneration`，
+  decoder 在 `.model.language_model.layers`，找不到约定路径。
+- 关掉 layerwise 走整图：先报 `NoneType has no attribute shape`
+  （`torchair_backend.py` 的 `logged_call` 假设第一个位置参数是 tensor，
+  但多模态模型传了 None），打了个补丁让它容错；接着又报
+  `Dynamo failed to run FX node: ge(None, SymInt)`，出在
+  `vocab_parallel_embedding.get_masked_input_and_mask`——TP 分词的
+  `org_vocab_start_index` 是 None，fake tensor 比较不了。
+
+第二个问题要改模型的 embedding 才能绕过，之后再冒出什么未知。这属于
+逐子系统适配 torchair，不是加环境变量能解决的，停在这里。两次失败后
+都已恢复稳定配置。留下的两个补丁（.pth、logged_call）只在 TORCHAIR=1
+时生效，不影响正常服务。
+
+### 3. IPC_ALLREDUCE —— 不适用，跳过
+
+和 DIRECT_HCCL 一样：`coordinator.world_size not in (2, 4)` 直接返回，
+TP8 不生效。 IPC push 路径还依赖 `ipc_push_910a` 扩展。跟 1 一样绑定 TP4。
+
+### 4. TP4 + INT8 —— 显存放不下，放弃
+
+TP8 每卡权重 6.03 GiB，TP4 翻倍到约 12 GiB，而单进程硬限是 14.5 GiB，
+只剩约 2 GiB 给 KV cache（现在是 7.94 GiB）。而且 TP4 的形状
+（5120×4352、4352×5120、5120×3072、5120×256 等）没有 OM，会回退 FP16，
+权重占用只会更高。结构性不可行，没实际启动。
+
+### 5. 算子融合 —— 有一个有效，已保留
+
+大部分开关默认就是开的（`ADD_RMSNORM=1`、`FAST_INPUT_NORM=1`、
+`GDN_DECODE_FUSED=1`、`GDN_DECODE_FAST=1`），MOE/router 相关的对 dense
+模型不适用。默认关且适用于本模型的只有 `GDN_CONV_FUSED` 和当初为解决
+IndexError 特意关掉的 `GDN_BATCH_FAST`（不碰）。
+
+实测 `VLLM_ASCEND_LEGACY_910_GDN_CONV_FUSED=1`，做了开/关 A/B 对照，
+同样的 prompt / 温度 / 关思考，200 token 生成：
+
+| 配置 | 冷启动第一次 | 热态 run2 | 热态 run3 |
+|---|---|---|---|
+| GDN_CONV_FUSED=1 | 2.91 tok/s | **3.67** | **3.63** |
+| 关闭（对照） | 2.55 tok/s | 3.01 | 3.07 |
+
+热态下约 20% 提升，输出正确（3-4-5 三角形面积答 6），0 错误。已把这个
+开关写进最终启动配置保留。
+
+注意 vLLM 会打印 `Unknown vLLM environment variable: GDN_CONV_FUSED`，
+那只是它的通用 env 白名单不认识这个 ASCEND 前缀变量；`gdn.py` 用
+`os.environ.get` 直接读，开关照样生效。
+
+## 结论
+
+五个方向里四个在这套组合上拿不到（两个绑定 TP4、一个显存放不下、一个
+要逐子系统适配 torchair），只有一个 `GDN_CONV_FUSED` 拿到约 20% 提升并
+已保留。当前服务速度从 3.28 提到约 3.6 tok/s。
+
+这也反过来印证了之前的判断：一代 910 上真正的限速环节是 Python 下发和
+算子调度，不是算力。能减少下发次数的融合开关立刻见效；要重构执行路径
+的（图模式、换通信方式）要么绕不开驱动限制，要么这个模型的图编译适配
+成本太高。
